@@ -23,7 +23,7 @@ curl -s localhost:8000/v1/systemone -H 'content-type: application/json' -d '{
     "tone":    {"type": "score", "instructions": "How angry is the customer?", "criteria": ["calm", "annoyed", "angry"]}}}'
 ```
 
-Python: `Basal("http://127.0.0.1:8000").decide(state, questions)` (`from basal.client import Basal`). TypeScript:
+Python: `Basal("http://127.0.0.1:8000").decide(state, questions)` (`from basal_sdk import Basal`). TypeScript:
 `new Basal({url}).decide(state, questions)` (`clients/typescript`).
 
 ## Write a good state
@@ -107,4 +107,4 @@ automatically), calibrate:
 
 <!-- basal-skills engine docs mirror -->
 
-Source: [`skills/basal/SKILL.md`](https://github.com/rkinas/basal/blob/main/skills/basal/SKILL.md) (upstream [`rkinas/basal`], commit [`8e80d3eba0`](https://github.com/rkinas/basal/commit/8e80d3eba0fd0bff8195e39c928ceac9194c8b82), fetched 2026-11-04T12:18:39Z UTC). Mirrored by `scripts/sync_docs.py`; upstream data, do not edit locally.
+Source: [`skills/basal/SKILL.md`](https://github.com/rkinas/basal/blob/main/skills/basal/SKILL.md) (upstream [`rkinas/basal`], commit [`c8fae493d0`](https://github.com/rkinas/basal/commit/c8fae493d0c50ffe80f87026957efa566d7a4c14), fetched 2026-12-05T11:56:17Z UTC). Mirrored by `scripts/sync_docs.py`; upstream data, do not edit locally.
