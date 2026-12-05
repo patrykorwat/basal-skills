@@ -27,11 +27,11 @@ measurements):
 | engine | `basal-serve` mode | hardware | what it is for | quick start | status (basal-1.5, 4.5B) |
 |---|---|---|---|---|---|
 | **basal engine** (PyTorch) | `fast` (also `fast-nocompile`, `fp8`, `nvfp4`); `mps`; `eager --device mps\|cpu` | NVIDIA GPUs (sm80+); Apple Silicon with `mps` (packed requests on the Mac's GPU, no CUDA graphs) or `eager`; CPU with `mps --device cpu` (packed requests) or `eager` | the primary server: packed requests (SOAM), evidence spans, `fp8` on Hopper and Blackwell | `basal-serve --model Remek/basal-1.5-4.5B --mode fast` | **verified**: served check on one H100, 13.7 ms p50 per question over HTTP, 64.4 decisions/s with 32 clients |
-| **vLLM** | `vllm` | NVIDIA GPUs | an alternative CUDA server | `basal-serve --model Remek/basal-1.5-4.5B --mode vllm` (extra `basal[vllm]`) | **verified offline** (one H100, `basal-bench`, 1,000 development decisions): agreement 0.994 with the fp32 engine, accuracy 0.928 vs 0.930, 147 decisions/s |
+| **vLLM** | `vllm` | NVIDIA GPUs | an alternative CUDA server | `basal-serve --model Remek/basal-1.5-4.5B --mode vllm` (extra `basal-engine[vllm]`) | **verified offline** (one H100, `basal-bench`, 1,000 development decisions): agreement 0.994 with the fp32 engine, accuracy 0.928 vs 0.930, 147 decisions/s |
 | **SGLang** | `sglang` | NVIDIA GPUs | an alternative CUDA server (RadixAttention prefix sharing) | `basal-serve --model Remek/basal-1.5-4.5B --mode sglang` (own environment: `sglang[srt]==0.5.21`, then basal with `--no-deps`) | **verified offline** (one H100, `basal-bench`, 1,000 development decisions): agreement 0.995 with the fp32 engine, accuracy 0.925 vs 0.930, 104.6 decisions/s; on Werdykt the same answer as the basal engine on 98.3% of items (97.0% for states over 8k tokens) |
-| **MLX** | `mlx` (default on a Mac with `basal[mlx]`); `mlx-q8` | Apple Silicon | Macs: `-MLX-8bit` (recommended) or `-MLX-fp4` (half the memory); `mlx-q8` makes 8-bit weights from bf16 at load time | `basal-serve --model Remek/basal-1.5-4.5B-MLX-8bit --mode mlx` (extra `basal[mlx]`) | **verified** on an Apple M4 Pro (500 development decisions): agreement with bf16 0.992 (`-MLX-8bit`) / 0.970 (`-MLX-fp4`), 587 / 581 ms per question |
+| **MLX** | `mlx` (default on a Mac with `basal-engine[mlx]`); `mlx-q8` | Apple Silicon | Macs: `-MLX-8bit` (recommended) or `-MLX-fp4` (half the memory); `mlx-q8` makes 8-bit weights from bf16 at load time | `basal-serve --model Remek/basal-1.5-4.5B-MLX-8bit --mode mlx` (extra `basal-engine[mlx]`) | **verified** on an Apple M4 Pro (500 development decisions): agreement with bf16 0.992 (`-MLX-8bit`) / 0.970 (`-MLX-fp4`), 587 / 581 ms per question |
 | **Ollama** | `ollama` | CPU, Apple Silicon, consumer GPUs | local and desktop use with Ollama (`-GGUF`) | 1. `hf download Remek/basal-1.5-4.5B-GGUF --local-dir basal-1.5-4.5B-GGUF` 2. in that folder: `ollama create basal-1.5-4.5b:q8_0 -f Modelfile.Q8_0` 3. `basal-serve --model ./basal-1.5-4.5B-GGUF --mode ollama --ollama-model basal-1.5-4.5b:q8_0` | **verified** on an Apple M4 Pro (500 development decisions): agreement with bf16 0.994 (`Q8_0`) / 0.980 (`Q4_K_M`), 518 / 542 ms per question |
-| **llama.cpp** | `llamacpp`; `gguf` | CPU, Apple Silicon, consumer GPUs | `llama-server` with the `-GGUF` files; the engine's token ids are sent as is. `--mode gguf --gguf <file>` runs the file in process instead (extra `basal[gguf]`, [GGUF.md](https://github.com/rkinas/basal/blob/main/docs/GGUF.md)) | 1. `llama-server -m basal-1.5-4.5B-GGUF/basal-1.5-4.5B-Q8_0.gguf -c 4096 --port 8080` 2. `basal-serve --model ./basal-1.5-4.5B-GGUF --mode llamacpp` | **verified** on an Apple M4 Pro (500 development decisions): agreement with bf16 0.994 (`Q8_0`) / 0.980 (`Q4_K_M`), 427 / 446 ms per question |
+| **llama.cpp** | `llamacpp`; `gguf` | CPU, Apple Silicon, consumer GPUs | `llama-server` with the `-GGUF` files; the engine's token ids are sent as is. `--mode gguf --gguf <file>` runs the file in process instead (extra `basal-engine[gguf]`, [GGUF.md](https://github.com/rkinas/basal/blob/main/docs/GGUF.md)) | 1. `llama-server -m basal-1.5-4.5B-GGUF/basal-1.5-4.5B-Q8_0.gguf -c 4096 --port 8080` 2. `basal-serve --model ./basal-1.5-4.5B-GGUF --mode llamacpp` | **verified** on an Apple M4 Pro (500 development decisions): agreement with bf16 0.994 (`Q8_0`) / 0.980 (`Q4_K_M`), 427 / 446 ms per question |
 
 **`basal-serve` is the decision layer in every row.** vLLM, SGLang, MLX, Ollama and llama.cpp run the weights; the typed answers (a calibrated probability for each of your options, both option orders, the state shared by several questions, `multi`, `act` and `facts`) come from `basal-serve --mode <engine>` in front of them, with the same HTTP API in every mode. A plain `ollama run` or `llama-cli` gives free text only. Evidence spans need the PyTorch engine (`fast`, `eager`); vLLM and SGLang start with a 4,096-token context (longer states are refused); raise it with `--max-len` (e.g. 32768 for long documents). Install and first request for each engine: [install and run](INSTALL.md).
 <!-- /engines -->
@@ -319,8 +319,8 @@ basal-2.0 (prompt format 2, one option order unless noted), synthetic states of 
 ## Apple Silicon
 
 Three routes: the **MLX** ports (`-MLX-8bit`, `-MLX-fp4`) with `--mode mlx` (the default on a Mac with
-`basal[mlx]`); the **GGUF** ports (Ollama, `llama-server`, or `--mode gguf` in process); and **PyTorch** on the GPU of
-the Mac: `--mode mps` (bf16, the packed requests of `fast` without CUDA graphs) or the plain reference
+`basal-engine[mlx]`); the **GGUF** ports (Ollama, `llama-server`, or `--mode gguf` in process); and **PyTorch** on the
+GPU of the Mac: `--mode mps` (bf16, the packed requests of `fast` without CUDA graphs) or the plain reference
 `--mode eager --device mps`. The
 reference is the bf16 model in PyTorch; for basal-1.5-max, which does not fit a 24 GB Mac in bf16, it is the GGUF
 `Q8_0` port with llama.cpp (on basal-1.5 (4.5B), `Q8_0` agrees with bf16 on 0.994).
@@ -355,9 +355,33 @@ Serve with `basal-serve --model Remek/<model>-MLX-8bit --mode mlx` ([QUANTIZATIO
 
 For Ollama (GGUF), see [QUANTIZATION.md](https://github.com/rkinas/basal/blob/main/docs/QUANTIZATION.md#gguf-for-ollama-and-llamacpp).
 
-basal-omni on a Mac: `--mlx-forward basal` (2.5, opt-in) runs the last 19 of 42 layers at the readout rows only; on an
-Apple M4 Pro basal-omni-1.0-mini-MLX answers one question in two orders in 179 instead of 222 ms
+### basal-omni on Apple Silicon (MLX, Apple M4 Pro 24 GB)
+
+Measured 8 Nov 2026 on an Apple M4 Pro (24 GB, macOS 15.7), basal 3.0 development tree `ee919dc`, mlx 0.32.4, mlx-lm
+0.32.2, `--mode mlx` with its defaults, one model at a time. Parity set: 81 requests of our backend parity set (1 to 40
+questions each, states of up to about 6,000 tokens, `compress` and multi-question requests; 660 decisions), read one at
+a time and then 4 in flight; the reference is the same 81 requests on CUDA (an H100, eager float32, 4 Nov 2026), with
+the same weights. `basal-bench`: the 44 bundled examples (2 orders / 1 order: median latency of one decision). Memory:
+MLX's allocator peak in `basal-bench`.
+
+| model | weights | memory | `basal-bench` 2 / 1 orders (ms), dec/s | parity set, one at a time: total, median request | parity set, 4 in flight | top answer = CUDA float32 | largest probability change |
+|---|---|---|---|---|---|---|---|
+| basal-omni-1.0-mini | `-MLX` (8-bit port) | 8.4 GB | 193 / 175, 5.1 | 235 s, 1.23 s | 264 s | 0.997 (2 of 660 changed, both at a margin below 0.002) | 0.095 (0.041 with the bf16 file's temperatures) |
+| | `-MLX`, `--mlx-forward basal` | 8.5 GB | 155 / 105, 6.5 | | | | |
+| basal-omni-pico | its bf16 repository, float32 compute | 3.8 GB | 55 / 34, 17.4 | 52.9 s, 0.28 s | 49.5 s | 1.000 | 0.0014 |
+
+For scale, CUDA (the H100, eager bf16) answers the same 81 requests in 9-12 s. The mini port's probabilities use its
+own `CALIBRATION.mlx.json`; with the temperatures of the bf16 model's `CALIBRATION.json` the largest change from CUDA
+float32 is 0.041, so the rest is the port's calibration. `--mlx-forward basal` (2.5, opt-in) runs the last 19 of 42
+layers at the readout rows only: one question in two orders in 155 instead of 193 ms
 ([QUANTIZATION.md](https://github.com/rkinas/basal/blob/main/docs/QUANTIZATION.md#mlx-apple-silicon)).
+
+MLX gains no throughput from requests in flight together: at 4 in flight the parity set took 12% longer on
+basal-omni-1.0-mini-MLX and the same time on pico, and batching moves the probabilities slightly (mini: 60 of 81
+requests byte-identical to one at a time, at most 0.03, the top answers unchanged; pico: 52 of 81, at most 4e-7).
+For the answers a request gets alone whatever else is in flight, serve with `--deterministic` (one request per engine
+call): with it, pico's 81 requests at 4 in flight were byte-identical to one at a time, which were byte-identical to
+the default's (same Mac and tree).
 
 basal-omni-pico on a Mac (`--mode mlx`) computes in float32 from its bf16 weights (unless `--mlx-compute bf16`). MLX
 runs float32 matmuls in TF32 on an M5's GPU by default, so basal-serve sets `MLX_ENABLE_TF32=0` when it loads pico for
@@ -820,8 +844,8 @@ Request matrix over HTTP, p50 (details, profile and method: [benchmarks/STRIX_HA
 
 ## Google TPU (experimental, community-maintained)
 
-`--mode tpu` (extra `basal[tpu]`, [install](INSTALL.md#google-tpu-experimental-community-maintained)) runs the bf16
-weights in JAX / XLA on one TPU chip with the same SOAM packing, option codes and calibration as the basal engine.
+`--mode tpu` (extra `basal-engine[tpu]`, [install](INSTALL.md#google-tpu-experimental-community-maintained)) runs the
+bf16 weights in JAX / XLA on one TPU chip with the same SOAM packing, option codes and calibration as the basal engine.
 Contributed and maintained by [@qooba](https://github.com/qooba) ([#15](https://github.com/rkinas/basal/pull/15)), not
 by the core team. It runs the Llama-architecture models (basal-1.0, basal-1.5, basal-2.0) and refuses others at
 start-up (basal-omni, Gemma 4, is not supported). **Every number in this section was measured by @qooba** on a Colab
@@ -886,9 +910,11 @@ On the GB10 the fastest variant, `--concurrency 128`, saves about 5% of the time
 `fast` (its compile time included) are slower: keep the defaults. Accuracy stayed within one decision of the default's
 (0.8137) in every row.
 
-- **`--batches compact` needs PyTorch 2.13** here: 2.11's `varlen_attn` has no `enable_gqa`, and the engine refuses
-  compact rows (`this torch's varlen_attn has no enable_gqa`). The format-1 cascade's second pass needs 2.13 as well
-  (`seqused_k`); with it, basal-1.5 (4.5B, format 1) took 471 s against 483 s on 2.11, 800/800 agreeing.
+- **`--batches compact` needed PyTorch 2.13** here up to 2.8: 2.11's `varlen_attn` has no `enable_gqa`, and the engine
+  refused compact rows (`this torch's varlen_attn has no enable_gqa`). Since 3.0 compact rows call the FlashAttention
+  op it wraps, which takes grouped-query heads on 2.11 too (not measured on the GB10). The format-1 cascade's second
+  pass still needs 2.13 (`seqused_k`); with it, basal-1.5 (4.5B, format 1) took 471 s against 483 s on 2.11, 800/800
+  agreeing.
 - **basal-2.0-mini**: 136 s on 2.11, the same on 2.13 (answers identical); `--batches compact` 139 s.
 - **One request at a time** (`basal-bench`, 44 built-in decisions), 4.5B: `eager` 9.95 decisions/s (load 76 s),
   `fast-nocompile` 8.70 (334 s), `fast` 9.09 (508 s); mini: 27.0, 27.0 and 28.4. Unchanged from basal 2.4.1 within
@@ -901,8 +927,8 @@ On the GB10 the fastest variant, `--concurrency 128`, saves about 5% of the time
 
 - **DGX Spark (GB10, aarch64, CUDA 13).** In the README install steps use the CUDA 13 build of PyTorch
   (`uv pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu130`) instead of cu128. The GPU shares LPDDR5X memory (about 273 GB/s) with the CPU; every forward pass reads
-  all weights, which is why FP8 (half the bytes) halves latency. With PyTorch 2.13 (cu130), `--batches compact`
-  and the format-1 cascade also run; batch flags measured: [Dell Pro Max with GB10: batch flags](#dell-pro-max-with-gb10-batch-flags-with-basal-20).
+  all weights, which is why FP8 (half the bytes) halves latency. With PyTorch 2.13 (cu130) the format-1 cascade also
+  runs, and `--batches compact` (on 2.11 too since 3.0); batch flags measured: [Dell Pro Max with GB10: batch flags](#dell-pro-max-with-gb10-batch-flags-with-basal-20).
 - **B300 / B200 (sm_100/sm_103).** PyTorch cu130 wheels work. The `vllm` mode needs a CUDA toolkit (nvcc) of version
   12.9 or newer on the machine: vLLM's FlashInfer kernels are compiled on first use, and nvcc 12.8 (found in some
   container images) cannot target the B300 (`Unsupported gpu architecture 'compute_103a'`). Compilation of `nvfp4` takes long (about 50 minutes on
@@ -918,4 +944,4 @@ On the GB10 the fastest variant, `--concurrency 128`, saves about 5% of the time
 
 <!-- basal-skills engine docs mirror -->
 
-Source: [`docs/HARDWARE.md`](https://github.com/rkinas/basal/blob/main/docs/HARDWARE.md) (upstream [`rkinas/basal`], commit [`6c1bba625b`](https://github.com/rkinas/basal/commit/6c1bba625bd7df46ef193cb779bc5ba959a8bb10), fetched 2026-11-09T07:59:29Z UTC). Mirrored by `scripts/sync_docs.py`; upstream data, do not edit locally.
+Source: [`docs/HARDWARE.md`](https://github.com/rkinas/basal/blob/main/docs/HARDWARE.md) (upstream [`rkinas/basal`], commit [`c8fae493d0`](https://github.com/rkinas/basal/commit/c8fae493d0c50ffe80f87026957efa566d7a4c14), fetched 2026-12-05T11:56:17Z UTC). Mirrored by `scripts/sync_docs.py`; upstream data, do not edit locally.

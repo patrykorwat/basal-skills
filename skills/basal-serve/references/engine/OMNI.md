@@ -7,7 +7,7 @@ question. They are trained on text; with `--media on` the server also takes imag
 ## Serve
 
 ```bash
-uv pip install "basal[media] @ https://github.com/rkinas/basal/archive/refs/tags/v2.8.0.tar.gz"
+uv pip install "basal-engine[media]"
 basal-serve --model Remek/basal-omni-1.0-max --mode eager --media on --port 8000    # or Remek/basal-omni-1.0-mini
 ```
 
@@ -18,7 +18,10 @@ basal-serve --model Remek/basal-omni-1.0-max --mode eager --media on --port 8000
   workstation GPUs (sm_120, such as the RTX PRO 6000); `eager` on other GPUs until they pass theirs (2.2.0 had no
   working default for basal-omni on CUDA: `fast` stopped while loading the model). The `-FP8` checkpoints (mini, max,
   ultra) run on `--mode vllm`;
-  basal-omni-1.0-mini-FP8 also on `--mode fast` (its port gate below).
+  basal-omni-1.0-mini-FP8 also on `--mode fast` (its port gate below). `--mode eager`, `mps` and `mlx` refuse them at
+  start-up, and so does a start without `--mode` where the default would be one of those: transformers has no ModelOpt
+  loader, so they would read the FP8 weights without their scales. Before, `eager` served them that way and every
+  answer was wrong, also without `--mode` on the GPUs where basal-omni runs `eager` by default.
   With `--mode vllm` a model that ships `CALIBRATION.vllm.json` (basal-omni-1.1-max and the `-FP8` checkpoints) uses
   it; the others use their `CALIBRATION.json`.
 - **Repeatable answers with vLLM:** vLLM's numbers depend on what the server computed before (prefix cache,
@@ -264,8 +267,12 @@ and global attention, per-layer inputs (E4B), KV sharing, the final logit softca
 ```bash
 python llama.cpp/convert_hf_to_gguf.py basal-omni-1.0-mini --outtype q8_0 --outfile basal-omni-1.0-mini-Q8_0.gguf
 basal-serve --model ./basal-omni-1.0-mini --mode gguf --gguf basal-omni-1.0-mini-Q8_0.gguf --port 8000
-basal-serve --model ./basal-omni-1.0-mini --mode mlx --port 8000        # Apple Silicon, bf16 weights (mlx-q8: 8-bit)
+basal-serve --model Remek/basal-omni-1.0-mini-MLX --mode mlx --port 8000   # Apple Silicon: the 8-bit port (8.4 GB peak, note (7))
+basal-serve --model ./basal-omni-1.0-mini --mode mlx --port 8000           # the bf16 weights (15 GB; mlx-q8: 8-bit at load time)
 ```
+
+On a 24 GB Mac use the `-MLX` port: with the bf16 weights the longest prompts run out of GPU memory there (note (1)
+below).
 
 Ready files: [`Remek/basal-omni-1.0-mini-GGUF`](https://huggingface.co/Remek/basal-omni-1.0-mini-GGUF) and
 [`Remek/basal-omni-1.0-max-GGUF`](https://huggingface.co/Remek/basal-omni-1.0-max-GGUF) (Q8_0 and Q6_K, Modelfiles for
@@ -299,6 +306,7 @@ F16 file, without an importance matrix.
 | mini | GGUF Q8_0 | 7.9 GB | Metal | 0.9887 | 0.9992 | +0.1 pt | -0.003 | 1.2 | pass |
 | mini | MLX bf16 | 15 GB | Metal | 0.9933 | 0.9992 | -0.1 pt | +0.001 | 1.0 | pass (1) |
 | mini | MLX `mlx-q8` | 8 GB | Metal | 0.9893 | 0.9992 | +0.1 pt | +0.001 | 0.8 | pass |
+| mini | MLX 8-bit port (`-MLX`) | 8.6 GB | Metal | 0.9874 | 1.0000 | – | – | – | – (7) |
 | mini | Ollama 0.35.0, Q8_0 | 7.9 GB | Metal | 0.9800 | 0.9961 | +0.3 pt | +0.003 | 2.1 | pass (2) |
 | max | GGUF F16 | 23.8 GB | CUDA | 0.9930 | 0.9995 | +0.0 pt | +0.001 | 9.2 | pass |
 | max | GGUF Q8_0 | 12.7 GB | CUDA | 0.9868 | 0.9983 | -0.1 pt | -0.001 | 8.9 | pass |
@@ -325,6 +333,12 @@ bf16, on the same M4 Pro (24 GB), 8 in flight, 18-19 Oct: every 8th development 
 with 2-10 options). One question takes 525 ms; long prompts can run out of GPU memory at 24 GB. Its own
 `CALIBRATION.mlx.json` (calibration run on every 2nd item, 4,280 test decisions) automates 35% of decisions at
 `max_error` 1% and 80% at 5%.
+(7) [`Remek/basal-omni-1.0-mini-MLX`](https://huggingface.co/Remek/basal-omni-1.0-mini-MLX) on an Apple M4 Pro (24
+GB), measured 8 Nov 2026 with the basal 3.0 development tree `ee919dc`, not on the development decisions: 81 requests of
+our backend parity set (242 choice / noul / score decisions, 238 of them with 2-10 options), one request at a time,
+against CUDA eager bf16 (an H100, 4 Nov 2026), with the port's own `CALIBRATION.mlx.json`. The 3 changed answers are
+near-ties (bf16 margins below 0.003). That set has no gold answers, so no accuracy, ECE or gate verdict; nothing ran out
+of memory (MLX peak 8.4 GB). Times: [HARDWARE.md](HARDWARE.md#basal-omni-on-apple-silicon-mlx-apple-m4-pro-24-gb).
 For comparison on the same GPU: eager bf16 985 s (mini) and 2,157 s (max) for the 10,606 decisions at 8 in flight, vLLM
 bf16 415 s and 840 s; GGUF Q8_0 646 s and 1,186 s at 16. Use Q8_0 (or Q6_K where memory is short); Q5_K_M and Q4_K_M
 move too many close decisions.
@@ -352,9 +366,10 @@ p95 to 5.2 s (mini) and 13.8 s (max), because short requests queue behind long o
 
 `basal-serve --model <basal-omni model> --mode eager --media on` (or `--mode vllm --media on` for basal-omni-1.0-mini,
 [above](#vllm---mode-vllm)) loads the model with Gemma 4's image and audio encoders
-and its processor (install `basal[media]`: pillow, soundfile, scipy, torchvision matching torch). A request may then
-carry `"media": [{"type": "image" | "audio", "data": "<base64>"}]`, `"detail": "default" | "high"` (280 or 1,120
-image tokens) and `"lang": "pl" | "en"`; see `basal/media.py` for the formats and limits. The media go where the state
+and its processor (install `basal-engine[media]`: pillow, soundfile, scipy, torchvision matching torch). A request may
+then carry `"media": [{"type": "image" | "audio", "data": "<base64>"}]`, `"detail": "default" | "high"` (280 or 1,120
+image tokens) and `"lang": "pl" | "en"`; see `basal/media.py` for the formats and limits. From 3.0 the media may also
+go as files: a `multipart/form-data` request with a `request` part and `media` parts ([API.md](API.md#request)). The media go where the state
 text goes, before it (`prompt.media_messages`), the prompt the basal-omni evaluation reads media with. Since 2.3 the
 image and audio encoders run once per request and the media and state run once for all its questions (above).
 Answers carry `"calibration": "text"`, and `usage.media` counts the items and their tokens.
@@ -373,4 +388,4 @@ within the bf16 readout's own deviation. On E4B the text answers with
 
 <!-- basal-skills engine docs mirror -->
 
-Source: [`docs/OMNI.md`](https://github.com/rkinas/basal/blob/main/docs/OMNI.md) (upstream [`rkinas/basal`], commit [`6c1bba625b`](https://github.com/rkinas/basal/commit/6c1bba625bd7df46ef193cb779bc5ba959a8bb10), fetched 2026-11-09T07:59:29Z UTC). Mirrored by `scripts/sync_docs.py`; upstream data, do not edit locally.
+Source: [`docs/OMNI.md`](https://github.com/rkinas/basal/blob/main/docs/OMNI.md) (upstream [`rkinas/basal`], commit [`c8fae493d0`](https://github.com/rkinas/basal/commit/c8fae493d0c50ffe80f87026957efa566d7a4c14), fetched 2026-12-05T11:56:17Z UTC). Mirrored by `scripts/sync_docs.py`; upstream data, do not edit locally.

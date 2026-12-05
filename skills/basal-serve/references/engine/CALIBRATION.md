@@ -51,7 +51,11 @@ answer `"calibration": "unvalidated"`. A format-2 model may ship an optional `CA
 - `--min-family 30`: the CERT decisions of a type that a family needs for its own ECE.
 - `--min-per-set 30`: the FIT questions that a label set needs before its `fallback_threshold` is fitted.
 - `--save-rows FILE`: also write the uncalibrated probabilities of every decision (decision questions only: task
-  answers depend on the served temperatures, so their thresholds are fitted with the engine).
+  answers depend on the served temperatures, so their thresholds are fitted with the engine). A probability the
+  server did not return is written as `null` (3.0; before, the token `NaN`, which is not JSON), and `--from-rows`
+  leaves that row out as before. This file and the `--out` file are written whole or not at all: an interrupted or
+  failed run leaves the file that was there. A calibration with a NaN or an infinity is not written: the run stops and
+  names where it is.
 - `--from-rows`: the input is such a file, and the fit runs again without a model, for example after a change of
   `--targets`, `--min-family` or `--reference`.
 
@@ -235,6 +239,19 @@ keeps no thresholds.
 A question with `"max_error": r` on a `choice`, `noul` or `score` question gets `"abstain": true` when its
 confidence is below the type's certified threshold for *r* (step 3 of the method), or when the type has none.
 
+## Decision rules and the certificates (3.0, experimental)
+
+A certified threshold holds for the most probable answer: a decision counts as right when the most probable option is
+the gold one, at its confidence. For `score` too, the certified decision is the most probable level. `score` is the
+expected level, for ranking and averaging. To pick one level, take the most probable one in `probabilities`, the
+decision `max_error` certifies; rounding `score` is not certified.
+
+A decision rule (`basal-fit-decisions`, [DECISION_RULES.md](https://github.com/rkinas/basal/blob/main/docs/DECISION_RULES.md)) can pick another answer: a yes/no
+threshold other than the most probable side, or the rounded expected level. Such a decision says `"certification":
+"none"`, and with `max_error` its answer abstains: no threshold in this file covers it. Rules are fitted on the
+probabilities a server serves, so they belong to one calibration file: the rules file records its sha256, and a server
+with another file refuses to start with the rules. Refit the rules after every new `basal-calibrate` file.
+
 ## `multi`: the fallback threshold of a label set
 
 A `multi` question with a `fallback` label (see [FEATURES.md](https://github.com/rkinas/basal/blob/main/docs/FEATURES.md#label-constraints-exclusive-and-fallback))
@@ -336,9 +353,16 @@ option) and every answer is marked `"calibration": "unvalidated"`; with `--stric
 When both are Hugging Face snapshots (a revision on each side) the whole repository ID is compared, so `OrgA/basal-x`
 is not `OrgB/basal-x`. When a side has no revision (a local folder), the files decide: `basal-calibrate` records
 `fitted_on.model_content`, 16 hex digits over the same files' sizes and the sha256 of their content (a file up to 3
-MiB whole, a larger one by its first, middle and last MiB, so a few MiB are read per file), for any folder. A file
-fitted on `/data/run1/final` then does not hold for `/data/run2/final`, another checkpoint in a folder of the same
-name, and holds for a copy of the same weights under any name. A file without `fitted_on.model_content` (written
+MiB whole, a larger one by its first, middle and last MiB, so a few MiB are read per file), for any folder, and (3.0)
+`fitted_on.model_weights`, 16 hex digits over the same files identified tensor by tensor: a `.safetensors` file by
+its header (every tensor's name, dtype, shape and offsets) and every tensor's first, middle and last 4 KiB (the whole
+tensor when smaller), any other file by its whole content (a large checkpoint in another format, such as `.bin`, is
+read whole once per process). `model_content` alone misses an edit of one tensor that lies outside the MiB it reads
+(an edited deep layer of a checkpoint kept the original's `model_content`); `model_weights` catches an edit of any
+tensor's start, middle or end. Each one the file records must match. A file fitted on `/data/run1/final` then does
+not hold for `/data/run2/final`, another checkpoint in a folder of the same name, nor for a checkpoint that differs
+from it in one tensor, and holds for a copy of the same weights under any name. A file written before 3.0 records
+`model_content` only and is compared by it, as before: refit it to tie it to the tensors too. A file without `fitted_on.model_content` (written
 before basal-calibrate recorded it) is matched by the last part of the path, as before, so a local copy of a model
 matches its Hugging Face name (`/data/basal-omni-1.0-max` = `Remek/basal-omni-1.0-max`); when such a file was fitted
 on a local folder, basal-serve warns at start-up that it is matched by the folder's name alone.
@@ -402,6 +426,39 @@ CERT is above the target, it says that the threshold does not hold on CERT. Such
 status does not change; `--strict` checks only the leave-one-family-out ECE) unless CERT refutes it, as in step 4
 above: then it is withdrawn.
 
+## From production: reviewed decisions as input (3.0)
+
+The decisions people review in production can become this file:
+
+```bash
+basal-serve ... --log-decisions decisions.jsonl --log-requests --review-sample 0.02 --review-secret secret.key
+basal-feedback decisions.jsonl labels.jsonl -o labelled.jsonl      # labels: {"id", "gold": {question: answer}}
+basal-calibrate labelled.jsonl --model ... --mode ... --out CALIBRATION.json
+```
+
+- **The labels must come from the audit sample.** People mostly review what basal deferred, the uncertain decisions.
+  Labels from those alone say nothing about the errors among the decisions basal accepts, which is what a threshold
+  certifies, and a temperature fitted on them is fitted on the hard tail only. `--review-sample P` draws a uniform
+  sample of requests (rate P, by a keyed hash of their id) and marks its automated answers `"review": true` for a
+  person to check ([SERVING.md](https://github.com/rkinas/basal/blob/main/docs/SERVING.md#serving-modes)). `basal-feedback` keeps only the sampled requests,
+  automated and deferred decisions alike, so the fit and the certificate need no change. At 2%, about 50,000 served
+  requests give about 1,000 labelled ones.
+- **What `basal-feedback` writes:**
+  - one labelled request per sampled request that has a label: the request as sent (the log needs `--log-requests`;
+    a request with images or audio is left out, since the log keeps them as their sha256 and size only),
+    its `group` when it had one, and its labelled questions with their `gold`;
+  - only the decisions of one serving configuration: model, revision, adapter, mode, layout, orders and calibration
+    file. By default that is the log's last line's (`--serving most`: the most frequent one; `--serving all` lists
+    them);
+  - one line per request: a response-cache hit and a request logged twice are kept once.
+
+  A label's `id` is the request's `X-Request-Id` (as the response header returns it) or the body's own `id`; the
+  labels of one request, by either id, are merged into its one labelled request. What it leaves out is counted on
+  stderr (and in `--report FILE`): unsampled lines, other configurations, repeats, labels it could not match,
+  questions two labels of one request answer differently.
+- **Then calibrate with the same model and mode** as the log's serving configuration (`basal-feedback` prints it).
+  basal-calibrate reads the requests through the model again and fits as on any labelled file.
+
 ## Output
 
 `CALIBRATION.custom.json` has the shipped schema (`temperature_per_prim`, `thresholds[<target>].per_type`, and the
@@ -453,4 +510,4 @@ count (2–255) the `choice` row marks its type temperature `(not served: bucket
 
 <!-- basal-skills engine docs mirror -->
 
-Source: [`docs/CALIBRATION.md`](https://github.com/rkinas/basal/blob/main/docs/CALIBRATION.md) (upstream [`rkinas/basal`], commit [`6c1bba625b`](https://github.com/rkinas/basal/commit/6c1bba625bd7df46ef193cb779bc5ba959a8bb10), fetched 2026-11-09T07:59:29Z UTC). Mirrored by `scripts/sync_docs.py`; upstream data, do not edit locally.
+Source: [`docs/CALIBRATION.md`](https://github.com/rkinas/basal/blob/main/docs/CALIBRATION.md) (upstream [`rkinas/basal`], commit [`c8fae493d0`](https://github.com/rkinas/basal/commit/c8fae493d0c50ffe80f87026957efa566d7a4c14), fetched 2026-12-05T11:56:17Z UTC). Mirrored by `scripts/sync_docs.py`; upstream data, do not edit locally.

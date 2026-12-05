@@ -87,7 +87,9 @@ same answer there reads `"automated": {"0.01": null, "0.05": true}`.)
 - Every unit (`sentence`, `line` or `paragraph`) gets one yes/no question, "does it hold information needed to answer
   the question?", all over one shared state. Without `instructions`, "does it hold important information?".
 - `keep_ratio`: keep the most probable units up to that share of the characters; otherwise `threshold` (default 0.5).
-  `min_keep` (default 1). `compressed` is a drop-in replacement for the state in a call to another model.
+  `min_keep` (default 1): at least that many of the most probable units are kept; at least 0, read as a whole number
+  (`2.0` and `"2"` are 2).
+  `compressed` is a drop-in replacement for the state in a call to another model.
 - At most 600 units per request; split longer documents or use a larger unit. The models were trained on states of up
   to about 6,000 tokens.
 - Cost grows with the number of units: every unit is a question that repeats its text. A 5,000-word paper split into
@@ -132,8 +134,70 @@ same answer there reads `"automated": {"0.01": null, "0.05": true}`.)
   labelled extract questions, see [CALIBRATION.md](CALIBRATION.md#tasks-classify-verify-extract)); `null` without one
   and for arrays of enum values; `false` for a number that does not parse. `max_error` sets the rates, as for
   `classify`.
-- Not supported yet: arrays of strings or objects (line items), text fields from images (enum and boolean fields work
-  with media).
+- List fields (3.0, **experimental**; below, with their measured accuracy): arrays of strings, numbers or objects,
+  such as the lines of an invoice or an order.
+- Not supported yet: text fields and list fields from images (enum and boolean fields work with media).
+
+### List fields (line items, 3.0)
+
+**Experimental.** List fields work, but they often get the items wrong, and how well they read depends on the model.
+On the 16 made-up invoices and orders of `tests/data/extract_line_items.jsonl` (18 lists, 54 items, 138 fields of
+items), basal-omni-1.0-mini (measured on 8 November 2026) took the right number of items for 7 of the 18 lists, got 11
+of the 54 items fully right, and got 43 of the 138 fields of items right. Check them on your own documents before you rely on
+them. When the exact items matter, ask for one item at a time instead: an extract without a list, whose schema is the
+fields of one item, over a state that holds that item (its line or its part of the document), or explicit questions
+about the items you need (a `noul` such as "Does the invoice bill toner?", a `choice` among the products you expect,
+or an extract number field described as "the quantity of toner"). The fields of such an extract can use a threshold
+certified on your own labelled extract questions (`automated`, above); a list's `automated` is always null.
+
+An array whose items are strings, numbers, integers or objects of such fields (and of enum or boolean fields) is a
+list field. Each item is **one line of the document**, and each value is still exact text of that line:
+
+```json
+{"type": "extract", "schema": {"type": "object", "properties": {
+   "invoice_number": {"type": "string"},
+   "items": {"type": "array", "description": "the invoice lines", "maxItems": 50, "items": {"type": "object",
+             "properties": {"name": {"type": "string"}, "quantity": {"type": "number"},
+                            "unit_price": {"type": "number"}, "unit": {"enum": ["pcs", "set", "h"]}}}}}}}
+```
+```json
+{"data": {"invoice_number": "INV-2026-0318",
+          "items": [{"name": "Espresso beans 1 kg", "quantity": 6, "unit_price": 18.4, "unit": "pcs"}, ...]},
+ "fields": {"items": {"value": [...], "count": 3, "confidence": 0.81, "source": "list",
+                      "automated": {"0.01": null, "0.05": null}, "calibration": "per decision",
+                      "items": [{"start": 112, "end": 145, "text": "Espresso beans 1 kg | 6 | 18.40 | 110.40",
+                                 "probability": 0.97,
+                                 "fields": {"name": {"value": "Espresso beans 1 kg", "start": 112, "end": 131,
+                                                     "span_probability": 0.95, "confidence": 0.95, "source": "span"},
+                                            "unit": {"value": "pcs", "probabilities": {...}, "confidence": 0.9,
+                                                     "source": "choice"}, ...}}, ...]}}}
+```
+
+- **Which lines are items:** one yes / no per line of the state ("Is this line one item of the list: items (the
+  invoice lines; name, quantity, unit price, unit)?"), asked with the other fields in the first round. The items are
+  the lines with P(yes) ≥ 0.5, in document order; with more than `maxItems` (default 50), the most probable ones, and
+  `dropped` counts the others. No item: an empty list.
+- **The fields of an item:** in the second round, for each item, a text or number field is the choice of its exact
+  span among that line's candidate spans or "not stated" (as for text fields; a list marker such as `- ` or `2.` is
+  skipped, and a closing bracket or quote stays with its opener), an enum or boolean field a choice over its values
+  ("Line: ... What is the value of the field: items / unit?"). A field is asked even when its line has one candidate
+  span: that the line is an item does not say it holds the field (a line `Apple` gives a name, and no serial number).
+  Items that are one value (an array of strings or numbers) are the span itself, unasked when the line has one
+  candidate. Numbers are read as for number fields.
+- `confidence` of the list is the probability that the set of lines taken is right (the product of every line's
+  decision); each item has its line's `probability` and each of its fields its own `confidence`. `automated` is null:
+  no threshold is certified for a list (basal-calibrate leaves list fields out).
+- **Cost:** still one request and two rounds of decisions, all over one shared state. Round 1 adds one yes / no per
+  line of the state per list field. Round 2 adds, per item, one decision per field of the item (none for an item
+  that is one value and whose line has only one candidate span). `--max-branches` counts the worst case before the
+  run: every line of the state, plus `min(maxItems, lines) × fields` for the second round; a request over it answers
+  422 before any engine work. The 16 made-up invoices and orders of `tests/data/extract_line_items.jsonl` (9 lines, 3.4 items
+  of 2-3 fields each on average) take about 11 first-round and 9 second-round branches per request, and count 36
+  branches against the limit.
+- Limits: a list field reads the state line by line, at most 600 lines (split longer documents); the lines of an item
+  written over several lines are not joined (each line taken is an item of its own); arrays inside an item, and
+  arrays of booleans, are refused (422), as is a list or text field over a state with no text line (empty, or only
+  blank lines such as an empty page after OCR).
 
 ## Summaries with another model
 
@@ -189,4 +253,4 @@ thresholds fitted for the task (`task_thresholds` in the calibration file).
 
 <!-- basal-skills engine docs mirror -->
 
-Source: [`docs/TASKS.md`](https://github.com/rkinas/basal/blob/main/docs/TASKS.md) (upstream [`rkinas/basal`], commit [`6c1bba625b`](https://github.com/rkinas/basal/commit/6c1bba625bd7df46ef193cb779bc5ba959a8bb10), fetched 2026-11-09T07:59:29Z UTC). Mirrored by `scripts/sync_docs.py`; upstream data, do not edit locally.
+Source: [`docs/TASKS.md`](https://github.com/rkinas/basal/blob/main/docs/TASKS.md) (upstream [`rkinas/basal`], commit [`c8fae493d0`](https://github.com/rkinas/basal/commit/c8fae493d0c50ffe80f87026957efa566d7a4c14), fetched 2026-12-05T11:56:17Z UTC). Mirrored by `scripts/sync_docs.py`; upstream data, do not edit locally.
